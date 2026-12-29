@@ -1268,6 +1268,8 @@
                     <button class="btn btn-sm" :class="inventoryLowOnly ? 'btn-danger' : 'btn-outline-danger'" @click="inventoryLowOnly = !inventoryLowOnly" :title="'Tampilkan hanya barang yang stoknya di ' + toko.nama + ' sudah menyentuh stok minimum'">
                       <i class="fas fa-exclamation-triangle me-1"></i> Stok menipis ({{ products.filter(menipis).length }})
                     </button>
+                    <button class="btn btn-outline-secondary btn-sm" @click="cekSatuan('cekMutasi')" title="Periksa hitungan mutasi stok 30 hari terakhir"><i class="fas fa-list-check me-1"></i> Cek mutasi</button>
+                    <button class="btn btn-outline-secondary btn-sm" @click="cekSatuan()" title="Cari barang yang isi atau harga satuannya tampak janggal"><i class="fas fa-ruler-combined me-1"></i> Cek satuan</button>
                     <button class="btn btn-success btn-sm fw-bold" @click="openPurchaseModal"><i class="fas fa-file-invoice-dollar me-1"></i> Faktur Pembelian (Kulakan)</button>
                     <button class="btn btn-primary btn-sm" @click="openAddProduct"><i class="fas fa-plus"></i> Tambah Barang</button>
                   </div>
@@ -1831,7 +1833,7 @@
                            <td><span class="fw-bold">{{ o.Nama_Produk }}</span> <span class="text-muted small">({{ o.ID_Produk }})</span><div v-if="o.Catatan" class="small text-muted">{{ o.Catatan }}</div></td>
                            <td class="text-end" :title="o.Stok_Sistem">{{ uraiOpname(o.ID_Produk, o.Stok_Sistem) }}</td>
                            <td class="text-end fw-bold" :title="o.Stok_Fisik">{{ uraiOpname(o.ID_Produk, o.Stok_Fisik) }}</td>
-                           <td class="text-end fw-bold" :title="o.Selisih" :class="Number(o.Selisih) > 0 ? 'text-success' : (Number(o.Selisih) < 0 ? 'text-danger' : 'text-muted')">{{ Number(o.Selisih) === 0 ? 'Pas' : uraiOpname(o.ID_Produk, o.Selisih, true) }}</td>
+                           <td class="text-end fw-bold" :title="o.Selisih" :class="Number(o.Selisih) > 0 ? 'text-success' : (Number(o.Selisih) < 0 ? 'text-danger' : 'text-muted')">{{ Number(o.Selisih) === 0 ? 'Pas' : uraiOpname(o.ID_Produk, o.Selisih, true) }}<div v-if="Number(o.Selisih) !== 0" class="no-print"><a href="#" class="small fw-normal text-decoration-none" @click.prevent="telusuriOpname(o)"><i class="fas fa-search me-1"></i>Telusuri</a></div></td>
                            <td>{{ o.Petugas }}</td>
                            <td>
                              <span class="badge" :class="{ MENUNGGU: 'bg-warning text-dark', DISETUJUI: 'bg-success', DITOLAK: 'bg-danger', DIGANTI: 'bg-secondary' }[o.Status]">{{ o.Status }}</span>
@@ -3383,6 +3385,66 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
         const p = this.products.find(x => x.ID_Produk === idProduk);
         const teks = p ? this.uraiStok(p, Math.abs(n), true) : String(Math.abs(n));
         return (n < 0 ? '-' : bertanda && n > 0 ? '+' : '') + (n < 0 && teks.includes(' + ') ? '(' + teks + ')' : teks);
+      },
+
+      // Admin: daftar barang yang definisi satuannya patut dicek (server: cekSatuan). Teks di-escape karena dipasang sebagai HTML.
+      async cekSatuan(fungsi = 'cekSatuan') {
+        const mutasi = fungsi === 'cekMutasi';
+        const esc = s => String(s).replace(/[&<>"']/g, ch => '&#' + ch.charCodeAt(0) + ';');
+        Swal.fire({ title: mutasi ? 'Memeriksa mutasi...' : 'Memeriksa satuan...', text: mutasi ? 'Membaca riwayat stok 30 hari.' : 'Membaca semua barang.', allowOutsideClick: false, allowEscapeKey: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
+        let daftar;
+        try {
+          daftar = await this.api(fungsi);
+        } catch (err) {
+          Swal.close();
+          this.gagal(err);
+          return;
+        }
+        if (daftar.length === 0) {
+          this.pesan('Aman', mutasi ? 'Hitungan mutasi stok 30 hari terakhir konsisten.' : 'Tidak ada definisi satuan yang mencurigakan.', 'success');
+          return;
+        }
+        Swal.fire({
+          width: 680,
+          titleText: daftar.length + ' barang perlu dicek',
+          html: '<div class="text-start small" style="max-height:60vh;overflow:auto">' +
+            daftar.map(b => `<div class="mb-2"><b>${esc(b.nama)}</b> <span class="text-muted">(${esc(b.id)})</span><ul class="ps-3 mb-0">${b.masalah.map(x => '<li>' + esc(x) + '</li>').join('')}</ul></div>`).join('') +
+            '</div><div class="small text-muted mt-2">' + (mutasi ? 'Selisih berarti stok pernah diubah di luar catatan mutasi. Cocokkan dengan stok fisik.' : 'Ini pemeriksaan kewajaran angka, bukan kepastian salah. Cocokkan dengan isi barang sebenarnya.') + '</div>'
+        });
+      },
+
+      // Admin: telusuri penyebab selisih satu hitungan opname dari mutasi stok barang itu (server: telusurOpname).
+      // Semua teks dari data di-escape karena dipasang sebagai HTML.
+      async telusuriOpname(o) {
+        const esc = s => String(s).replace(/[&<>"']/g, ch => '&#' + ch.charCodeAt(0) + ';');
+        let t;
+        Swal.fire({ title: 'Menelusuri selisih...', text: 'Membaca riwayat mutasi barang ini.', allowOutsideClick: false, allowEscapeKey: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
+        try {
+          t = await this.api('telusurOpname', o.ID_Opname);
+        } catch (err) {
+          Swal.close();
+          this.gagal(err);
+          return;
+        }
+        const uraian = n => this.uraiOpname(o.ID_Produk, n, true);
+        const r = t.ringkas;
+        const ringkas = [['Terjual', r.jual], ['Batal/koreksi', r.batal], ['Barang masuk', r.masuk]]
+          .map(([nama, x]) => `<span class="badge bg-light text-dark border me-1">${nama}: ${x.n}x (${Math.abs(x.qty)})</span>`).join('');
+        const kejadian = t.kejadian.map(k => `<tr><td class="text-nowrap">${esc(this.formatDate(k.Waktu))}</td><td>${esc(k.Tipe_Mutasi)}</td>` +
+          `<td class="text-end">${k.Qty > 0 ? '+' : ''}${k.Qty}</td><td>${esc(k.User)}</td></tr>`).join('');
+        Swal.fire({
+          width: 640,
+          titleText: 'Telusur selisih',
+          html: `<div class="text-start small">` +
+            `<div class="fw-bold">${esc(t.produk)} <span class="text-muted fw-normal">(${esc(o.ID_Produk)})</span></div>` +
+            `<div class="mb-2">Selisih <b class="${t.selisih < 0 ? 'text-danger' : 'text-success'}">${esc(uraian(t.selisih))}</b>` +
+            (t.nilai ? ` &middot; senilai modal <b>Rp ${this.formatNumber(Math.abs(t.nilai))}</b> ${t.nilai < 0 ? '(rugi)' : '(lebih)'}` : '') + `</div>` +
+            `<div class="mb-2 text-muted">Periode: ${t.acuan ? 'sejak ' + esc(t.acuan) : '60 hari terakhir'} (${t.jumlahKejadian} mutasi)</div>` +
+            `<div class="mb-2">${ringkas}</div>` +
+            `<ul class="ps-3 mb-2">${t.petunjuk.map(x => '<li>' + esc(x) + '</li>').join('')}</ul>` +
+            (kejadian ? `<div style="max-height:220px;overflow:auto"><table class="table table-sm mb-0"><thead><tr><th>Waktu</th><th>Jenis</th><th class="text-end">Jumlah</th><th>Oleh</th></tr></thead><tbody>${kejadian}</tbody></table></div>` : '') +
+            `<div class="text-muted mt-2">Petunjuk ini dugaan dari catatan, bukan kepastian. Jumlah dalam satuan dasar.</div></div>`
+        });
       },
 
       // -- PINTASAN KEYBOARD (layar kasir; daftar lengkap di bantuanPintasan) --
