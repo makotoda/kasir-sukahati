@@ -1204,7 +1204,7 @@
                 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
                   <div>
                     <h5 class="mb-0 text-primary"><i class="fas fa-clipboard-check me-2"></i>Stok Opname {{ toko.nama }}</h5>
-                    <div class="small text-muted">Hitung barang di rak lalu isi jumlahnya. Kosongkan barang yang tidak dihitung.</div>
+                    <div class="small text-muted">Hitung barang di rak, lalu langsung isi jumlahnya. Penjualan setelah jumlah diisi diperhitungkan otomatis. Kosongkan barang yang tidak dihitung.</div>
                   </div>
                   <button class="btn btn-sm btn-outline-secondary" @click="loadProducts(); loadKiriman()" title="Muat ulang daftar barang"><i class="fas fa-sync-alt"></i></button>
                 </div>
@@ -2693,6 +2693,7 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
         opnameQuery: '',
         opnameKategori: '',
         hitung: {},
+        waktuHitung: {}, // { id_produk: kapan terakhir diisi (ms) }
         opnameCatatan: '',
         opnameKiriman: [],
         isSendingOpname: false,
@@ -2863,10 +2864,10 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
         const list = this.opnameKategori ? this.products.filter(p => p.Kategori === this.opnameKategori) : this.products;
         return this.cariProduk(list, this.opnameQuery);
       },
-      // Barang yang sudah diisi jumlah fisiknya: [{ id_produk, stok_fisik }]
+      // Barang yang sudah diisi jumlah fisiknya: [{ id_produk, stok_fisik, waktu }]
       hasilHitung() {
         return this.products
-          .map(p => ({ id_produk: p.ID_Produk, stok_fisik: this.totalHitung(p) }))
+          .map(p => ({ id_produk: p.ID_Produk, stok_fisik: this.totalHitung(p), waktu: this.waktuHitung[p.ID_Produk] }))
           .filter(x => x.stok_fisik !== null);
       },
       // Status kiriman hari ini per barang (yang terbaru), untuk penanda di daftar hitung
@@ -3028,6 +3029,7 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
         this.koreksi = null;
         this.namaPelanggan = '';
         this.hitung = {};
+        this.waktuHitung = {};
         this.opnameKiriman = [];
         this.showRiwayatModal = false;
         this.activeTab = 'kasir';
@@ -4011,6 +4013,7 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
           Harga_Beli: Number(product.Harga_Beli) || 0,
           Harga_Jual: Number(product.Harga_Jual) || 0,
           Stok_Tersedia: Number(product.Stok_Tersedia) || 0,
+          Stok_Form: Number(product.Stok_Tersedia) || 0, // stok saat form dibuka; server menolak menimpa stok yang sudah bergerak
           Stok_Minimum: product.Stok_Minimum,
           Satuan_Dasar: product.Satuan_Dasar || 'pcs',
           Satuan_Lain: (product.Satuan_Lain || []).map(s => ({ ...s })),
@@ -4039,6 +4042,7 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
           this.loadProducts();
         } catch (err) {
           this.gagal(err);
+          this.loadProducts(); // stok terbaru untuk form berikutnya
         } finally {
           this.isSavingProduct = false;
         }
@@ -4255,6 +4259,7 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
         const isian = { ...(this.hitung[product.ID_Produk] || {}) };
         isian[satuan] = nilai === '' ? '' : Math.max(0, Math.floor(Number(nilai) || 0));
         this.hitung = { ...this.hitung, [product.ID_Produk]: isian };
+        this.waktuHitung = { ...this.waktuHitung, [product.ID_Produk]: Date.now() };
         this.simpanDrafHitung();
       },
       hapusHitung(product) {
@@ -4268,13 +4273,16 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
         return 'kasir-opname-' + this.toko.kode + '-' + this.namaPengguna;
       },
       simpanDrafHitung() {
-        try { localStorage.setItem(this.kunciDraf(), JSON.stringify(this.hitung)); } catch (err) {}
+        try { localStorage.setItem(this.kunciDraf(), JSON.stringify({ hitung: this.hitung, waktu: this.waktuHitung })); } catch (err) {}
       },
       bacaDrafHitung() {
         try {
-          this.hitung = JSON.parse(localStorage.getItem(this.kunciDraf()) || '{}') || {};
+          const draf = JSON.parse(localStorage.getItem(this.kunciDraf()) || '{}') || {};
+          this.hitung = draf.waktu ? draf.hitung : draf; // draf versi lama: isian saja, tanpa waktu hitung
+          this.waktuHitung = draf.waktu || {};
         } catch (err) {
           this.hitung = {};
+          this.waktuHitung = {};
         }
       },
       async loadKiriman() {
@@ -4299,8 +4307,12 @@ const jembatan = !window.API_URL ? null : new Promise(selesai => {
 
         this.isSendingOpname = true;
         try {
-          const res = await this.api('submitOpname', { cabang: this.toko.kode, items, catatan: this.opnameCatatan });
+          // Dikirim sebagai selisih detik, jadi jam perangkat yang salah tidak berpengaruh
+          const kini = Date.now();
+          const kiriman = items.map(({ waktu, ...x }) => ({ ...x, detik_lalu: waktu ? Math.max(0, Math.round((kini - waktu) / 1000)) : 0 }));
+          const res = await this.api('submitOpname', { cabang: this.toko.kode, items: kiriman, catatan: this.opnameCatatan });
           this.hitung = {};
+          this.waktuHitung = {};
           this.opnameCatatan = '';
           this.simpanDrafHitung();
           this.sukses('Terkirim', res.message);
